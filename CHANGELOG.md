@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布（下一版）
+## 0.2.12 — 2027-01-01
 
 - **卸载脚本也有同一个 desktop 写死的问题**：`uninstall.sh` / `uninstall.ps1` 省略 profile 时仍默认 `desktop`，`dsh web` 用户跑它删不到东西（或删错 profile）。现在与 `install.sh` / `install.ps1` 同一套自动挑选：只有一个 profile 就用它，`web` 与 `desktop` 并存则报错要求显式指定（`DSH_PROFILE=web` / `-Profile web`）
 - `uninstall.sh` 剥挂载块的 `skip = 4` 多算了一行：安装脚本写的是「注释 + 3 行」，它会连带吃掉挂载行后面的下一行（`install.ps1` 那边是 3，正确）。现在两边都按注释 + 3 行剥，并把安装时加在它前面的那一个空行一并收走；两种安装器写的注释（`installed by install.sh` / `install.ps1`）互相都认

@@ -1,6 +1,6 @@
 {
   "name": "dsh-prompt-inject",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "description": "Appends condition-scoped prompt snippets to the persona section of a matching DeepSeek Harness session's system prompt, with a settings card and a per-session override panel.",
   "type": "module",
   "license": "MIT",
@@ -33,7 +33,8 @@
     "lib",
     "CONTRACT.md",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "node test/00-all.mjs && node test/client-bundle.mjs",
