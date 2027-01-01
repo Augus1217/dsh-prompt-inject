@@ -77,10 +77,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Profile web
 ## 卸载
 
 ```bash
-./uninstall.sh           # 或 powershell -File .\uninstall.ps1
+./uninstall.sh                              # 或 powershell -File .\uninstall.ps1
+DSH_PROFILE=web ./uninstall.sh              # 省略时自动挑唯一存在的 profile
 ```
 
-或删掉 `cordis.patch.yml` 里那条 `# dsh-prompt-inject (installed by …)` 起的 4 行。配置数据保留在 `<DSH_HOME>/prompt-inject/config.json`。
+省略 profile 时与安装脚本同一套自动挑选：只有一个 profile 就用它，`web` 与 `desktop` 并存会报错要你显式指定（`DSH_PROFILE=web` / `-Profile web`）。
+
+脚本删掉 `node_modules/dsh-prompt-inject`，并把 `cordis.patch.yml` 里 `# dsh-prompt-inject (installed by …)` 那一块收走——注释行加上后面 3 行挂载行，连同安装时加在它前面的空行；其余行不动，改前备份成 `.bak-prompt-inject-uninstall-*`。手工删同理：删掉这 4 行。配置数据保留在 `<DSH_HOME>/prompt-inject/config.json`。
 
 ## 已知边界
 

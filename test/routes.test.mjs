@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { eq, isMain, ok, suite } from './harness.mjs'
@@ -208,8 +208,8 @@ test('an unsupported method is refused on both routes', async () => {
 
 test('GET options offers every candidate with its display label', async () => {
   // Negative control: the registry only answers asynchronously. A synchronous read
-  // yields a pending Promise, so the list would fall back to the four static
-  // built-ins and liangshen would be missing from this assertion.
+  // yields a pending Promise, so the list would fall back to the static built-ins
+  // and liangshen would be missing from this assertion.
   const ctx = {
     agentPresets: {
       list: async () => [{ id: 'liangshen', name: '梁神模式' }, { id: 'standard' }, { id: 'liangshen' }, { name: 'ignored' }, {}],
@@ -250,6 +250,7 @@ test('GET options falls back to the static candidates when nothing answers', asy
   // Negative control: the old behaviour was an empty list here, which left the card blank.
   const staticPresets = [
     { id: 'standard', label: '标准模式' },
+    { id: 'chat', label: '聊天模式' },
     { id: 'ptc', label: 'PTC 模式' },
     { id: 'minimal', label: '极简模式' },
     { id: 'cordis', label: '创造模式' },
@@ -294,6 +295,99 @@ test('GET options falls back to the static candidates when nothing answers', asy
   const res = await get(handlers.options)
   eq(res.status, 200)
   eq(res.payload().presets, staticPresets)
+})
+
+test('GET options reads registries through ctx.get where bare property access throws without inject', async () => {
+  // Negative control: a Cordis context throws on `ctx.<name>` for a service this fiber
+  // never injected. Reading the property before ctx.get() made both collectors fall
+  // back to the static table, so a user-installed preset such as 梁神模式 never reached
+  // the card and the three permission presets of this machine were replaced by four.
+  const cordis = {
+    get(name) {
+      if (name === 'agentPresets') {
+        return {
+          list: async () => [
+            { id: 'standard', order: 1 },
+            { id: 'chat', order: 2 },
+            { id: 'liangshen', name: '梁神模式', order: 100 },
+            { id: 'broken-preset', name: '坏预设', broken: true },
+          ],
+        }
+      }
+      if (name === 'permissionPresets') {
+        return {
+          catalog: () => ({
+            options: [
+              { value: 'read-only', name: 'read-only' },
+              { value: 'workspace-write', name: 'workspace-write' },
+              { value: 'danger-full-access', name: 'danger-full-access' },
+            ],
+          }),
+        }
+      }
+      return undefined
+    },
+  }
+  for (const name of ['agentPresets', 'permissionPresets']) {
+    Object.defineProperty(cordis, name, {
+      get() {
+        throw new Error('cannot get property "' + name + '" without inject')
+      },
+    })
+  }
+  const collected = await collectOptions(cordis)
+  eq(collected.presets, [
+    { id: 'standard', label: '标准模式' },
+    { id: 'chat', label: '聊天模式' },
+    { id: 'liangshen', label: '梁神模式' },
+    { id: 'broken-preset', label: '坏预设' },
+  ], 'the whole registry: built-ins with official labels, user-installed and broken presets with their own names')
+  eq(collected.permissions, [
+    { id: 'read-only', label: '仅可查看' },
+    { id: 'workspace-write', label: '工作区内修改' },
+    { id: 'danger-full-access', label: '完全权限' },
+  ], 'exactly the three permission presets this machine configures — no phantom auto')
+  ok(!collected.permissions.some(option => option.id === 'auto'), 'auto appears only when the host lists it')
+
+  const res = await get(createHandlers(cordis).options)
+  eq(res.status, 200)
+  eq(res.payload().presets, collected.presets)
+  eq(res.payload().permissions, collected.permissions)
+})
+
+test('ctx.get wins over a plain property when both answer', async () => {
+  const both = {
+    get: name => (name === 'agentPresets' ? { list: async () => [{ id: 'live-one', name: '实时预设' }] } : undefined),
+    agentPresets: { list: async () => [{ id: 'stale-one' }] },
+  }
+  eq((await collectOptions(both)).presets, [{ id: 'live-one', label: '实时预设' }], 'the lazy store is the live view')
+})
+
+test('GET options keeps the preset and permission ids the stored rules already use', async () => {
+  writeConfig({
+    version: 1,
+    enabled: true,
+    rules: [{ id: 'r-old', text: 'OLD', when: { presets: ['liangshen', 'legacy-mode'], efforts: 'all', permissions: ['gone-id', 'custom'] } }],
+  })
+  try {
+    // Negative control: the registry lists a set that no longer carries liangshen.
+    // The stored id must still be offered so the old condition stays visible and removable.
+    const collected = await collectOptions({
+      agentPresets: { list: async () => [{ id: 'standard' }] },
+      permissionPresets: { catalog: () => ({ options: [{ value: 'read-only' }, { value: 'custom', name: 'Custom' }] }) },
+    })
+    eq(collected.presets, [
+      { id: 'standard', label: '标准模式' },
+      { id: 'liangshen', label: 'liangshen' },
+      { id: 'legacy-mode', label: 'legacy-mode' },
+    ], 'stored preset ids follow the registry rows in config order; an unknown id reads as itself')
+    eq(collected.permissions, [
+      { id: 'read-only', label: '仅可查看' },
+      { id: 'gone-id', label: 'gone-id' },
+    ], 'the custom row is never offered, the stored id is merged even without a catalog row')
+  } finally {
+    writeConfig(BANNER)
+  }
 })
 
 test('GET options merges the efforts the stored rules already use', async () => {
@@ -440,6 +534,33 @@ test('registerRoutes mounts both paths once and tolerates a host without a web s
   eq(registerRoutes({ webServer: broken, logger: { warn: () => {} } }), false, 'a refusing web server is reported, not thrown')
 })
 
+test('a handler that throws still answers 500 instead of leaving the request open', async () => {
+  const broken = createHandlers({ logger: { info: () => {}, warn: () => {} } })
+  const request = { headers: { host: HOST } }
+  Object.defineProperty(request, 'method', {
+    get() {
+      throw new Error('boom')
+    },
+  })
+  const res = response()
+  await broken.config(request, res)
+  eq(res.status, 500)
+  eq(res.payload(), { ok: false, error: 'internal error' })
+})
+
+test('disposing the routes lets a reloaded instance register them again', () => {
+  const paths = []
+  const webServer = { register: options => { paths.push(options.path); return () => {} } }
+  let teardown
+  const ctx = { webServer, logger: { warn: () => {} }, effect: factory => { teardown = factory(); return teardown } }
+  eq(registerRoutes(ctx), true, 'the first apply registers')
+  eq(paths.length, 3)
+  ok(typeof teardown === 'function', 'the effect handed back a disposer')
+  teardown()
+  eq(registerRoutes(ctx), true, 'the reloaded plugin registers again')
+  eq(paths.length, 6, 'all three routes are live on the new instance')
+})
+
 test('a web server that arrives late still gets both routes, exactly once', () => {
   let callback
   let deps
@@ -498,6 +619,50 @@ test('a web server that never arrives leaves the routes unmounted, and injection
   const out = await listeners[0](assembly, { agent: { session: { id: 's-none' } } }, async () => assembly)
   ok(out !== assembly, 'the injection path still returns a new assembly')
   eq(out.sections[0].text, 'BASE\n\nSTILL-WORKS', 'injection is untouched by the missing web server')
+})
+
+test('GET config on a broken file injects nothing and carries a warning', async () => {
+  mkdirSync(join(home, 'prompt-inject'), { recursive: true })
+  writeFileSync(file, '{ this is not json', 'utf8')
+  const res = await get(handlers.config)
+  eq(res.status, 200)
+  const payload = res.payload()
+  eq(payload.ok, true)
+  eq(payload.config.rules, [], 'no rule survives a broken file, built-ins included')
+  eq(payload.config.enabled, true)
+  ok(typeof payload.warning === 'string' && payload.warning.includes('config.json'), 'the warning names the file: ' + payload.warning)
+  writeConfig(BANNER)
+  const healed = await get(handlers.config)
+  eq(healed.payload().warning, undefined, 'a readable file carries no warning')
+  eq(healed.payload().config, BANNER)
+  eq(
+    readdirSync(join(home, 'prompt-inject')).filter(name => name.startsWith('config.json.broken-')).length,
+    1,
+    'the save kept the broken copy aside',
+  )
+})
+
+test('a handler that rejects asynchronously is fenced even when its promise is ignored', async () => {
+  const warnings = []
+  const unhandled = []
+  const onUnhandled = reason => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const routes = createHandlers({ logger: { info: () => {}, warn: message => warnings.push(String(message)) } })
+    const res = response()
+    res.writeHead = () => {
+      throw new Error('socket closed')
+    }
+    const req = request({ method: 'POST', headers: { host: HOST, origin: 'http://evil.example' }, body: '{}' })
+    const returned = routes.config(req, res)
+    ok(returned !== undefined && typeof returned.then === 'function', 'the guard hands back a promise')
+    await returned
+    await new Promise(resolve => setTimeout(resolve, 15))
+    eq(unhandled.length, 0, 'no unhandled rejection escaped')
+    ok(warnings.some(line => line.includes('request failed')), 'the failure was logged: ' + warnings.join(' | '))
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
 })
 
 export async function main() {

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { eq, isMain, ok, suite } from './harness.mjs'
@@ -158,7 +158,7 @@ test('sessionIdOf reads the three documented shapes and refuses everything else'
   eq(sessionIdOf(trapped), 's6', 'a throwing getter falls through to the header id')
 })
 
-test('GET without a sessionId reports every enabled rule as the default set', async () => {
+test('GET without a sessionId reports every enabled rule a condition can select', async () => {
   mixedRules()
   const res = await call(sessionRoute, { url: SESSION_ROUTE })
   eq(res.status, 200)
@@ -166,7 +166,7 @@ test('GET without a sessionId reports every enabled rule as the default set', as
     ok: true,
     sessionId: null,
     override: null,
-    defaultRuleIds: ['r-1', 'r-2', 'r-4', 'r-5'],
+    defaultRuleIds: ['r-1', 'r-2', 'r-4'],
     rules: [
       { id: 'r-1', name: 'always', enabled: true, sessionOnly: false },
       { id: 'r-2', name: 'this preset', enabled: true, sessionOnly: false },
@@ -183,7 +183,7 @@ test('GET with a sessionId reports the exact condition match when the host can r
   const matched = await call(live.session, { url: SESSION_ROUTE + '?sessionId=s-live' })
   eq(matched.payload().defaultRuleIds, ['r-1', 'r-2'], 'r-4 belongs to another preset')
   const gone = await call(live.session, { url: SESSION_ROUTE + '?sessionId=s-gone' })
-  eq(gone.payload().defaultRuleIds, ['r-1', 'r-2', 'r-4', 'r-5'], 'an unresolved session falls back to every enabled rule')
+  eq(gone.payload().defaultRuleIds, ['r-1', 'r-2', 'r-4'], 'an unresolved session falls back to every enabled rule a condition can select')
   eq(gone.payload().sessionId, 's-gone')
 })
 
@@ -310,6 +310,25 @@ test('an overridden rule keeps every {{...}} byte-identical through the interpol
   ok(typeof out.variables?.pinlb === 'string', 'the escape variable is registered on the assembly')
 })
 
+test('the same customText saved twice reuses its session rule instead of growing the config', async () => {
+  clearAllOverrides()
+  writeConfig({ version: 1, enabled: true, rules: [{ id: 'r-1', name: 'one', text: 'ONE', when: ALL }] })
+  const first = await post({ sessionId: 's-again', ruleIds: [], customText: 'same words twice' })
+  eq(first.status, 200)
+  const ruleId = first.payload().session.override.ruleIds[0]
+  ok(/^r-sess-/.test(ruleId), 'the custom text became a rule of its own: ' + ruleId)
+  const afterFirst = readConfig().rules.length
+  eq(afterFirst, 2)
+  const second = await post({ sessionId: 's-again', ruleIds: [], customText: 'same words twice' })
+  eq(second.status, 200)
+  eq(readConfig().rules.length, afterFirst, 'the config gained no second copy')
+  eq(second.payload().session.override.ruleIds, [ruleId], 'the same rule id is selected again')
+  eq(second.payload().session.defaultRuleIds, ['r-1'], 'and the reused rule is still never part of the condition match')
+  const other = await post({ sessionId: 's-other', ruleIds: [], customText: 'different words' })
+  eq(readConfig().rules.length, afterFirst + 1, 'a different text still appends a rule')
+  ok(other.payload().session.override.ruleIds[0] !== ruleId, 'with an id of its own')
+})
+
 test('customText above the cap is refused with 413 and writes nothing', async () => {
   clearAllOverrides()
   writeConfig({ version: 1, enabled: true, rules: [{ id: 'r-1', name: 'one', text: 'ONE', when: ALL }] })
@@ -421,6 +440,135 @@ test('the id the assembly resolves is the id the HTTP route stored', async () =>
   eq((await post({ sessionId: 's-header', ruleIds: ['r-1'] })).status, 200)
   const { out } = await assemble(ctx, { header: { id: 's-header' } })
   eq(out.sections[0].text, BASE + '\n\nPINNED', 'an id only present on the header must still hit the override')
+})
+
+test('clearing an override sweeps the generated session rule it pinned', async () => {
+  clearAllOverrides()
+  writeConfig({ version: 1, enabled: true, rules: [{ id: 'r-1', name: 'one', text: 'ONE', when: ALL }] })
+  const res = await post({ sessionId: 's-gc', ruleIds: ['r-1'], customText: 'only for this session' })
+  eq(res.status, 200)
+  const generated = res.payload().session.override.ruleIds.find(id => id.startsWith('r-sess-'))
+  ok(generated !== undefined, 'customText produced a generated rule')
+  eq(readConfig().rules.length, 2)
+  const cleared = await call(sessionRoute, { method: 'DELETE', url: SESSION_ROUTE + '?sessionId=s-gc' })
+  eq(cleared.status, 200)
+  eq(cleared.payload(), { ok: true, sessionId: 's-gc' }, 'the response shape is unchanged')
+  eq(readConfig().rules.map(rule => rule.id), ['r-1'], 'the orphaned session rule is gone')
+  ok(!readFileSync(configPath(), 'utf8').includes(generated), 'the generated id left the file with it')
+})
+
+test('replacing customText sweeps the rule the session stopped pinning', async () => {
+  clearAllOverrides()
+  writeConfig({ version: 1, enabled: true, rules: [{ id: 'r-1', name: 'one', text: 'ONE', when: ALL }] })
+  const first = await post({ sessionId: 's-gc2', ruleIds: ['r-1'], customText: 'first words' })
+  const firstRule = first.payload().session.override.ruleIds.find(id => id.startsWith('r-sess-'))
+  const second = await post({ sessionId: 's-gc2', ruleIds: ['r-1'], customText: 'second words' })
+  const secondRule = second.payload().session.override.ruleIds.find(id => id.startsWith('r-sess-'))
+  ok(firstRule !== undefined && secondRule !== undefined && secondRule !== firstRule, 'a new text makes a new rule')
+  eq(readConfig().rules.map(rule => rule.id).filter(id => id.startsWith('r-sess-')), [secondRule], 'the first rule was swept')
+  eq(second.payload().session.rules.some(rule => rule.id === firstRule), false, 'the payload no longer lists the swept rule')
+})
+
+test('a generated rule another live override still pins survives the sweep', async () => {
+  clearAllOverrides()
+  writeConfig({ version: 1, enabled: true, rules: [{ id: 'r-1', name: 'one', text: 'ONE', when: ALL }] })
+  const first = await post({ sessionId: 's-a', ruleIds: [], customText: 'shared words' })
+  const shared = first.payload().session.override.ruleIds[0]
+  const second = await post({ sessionId: 's-b', ruleIds: [], customText: 'shared words' })
+  eq(second.payload().session.override.ruleIds, [shared], 'the second session reused the live rule')
+  const clearedA = await call(sessionRoute, { method: 'DELETE', url: SESSION_ROUTE + '?sessionId=s-a' })
+  eq(clearedA.status, 200)
+  eq(readConfig().rules.map(rule => rule.id), ['r-1', shared], 'session s-b still pins it')
+  const clearedB = await call(sessionRoute, { method: 'DELETE', url: SESSION_ROUTE + '?sessionId=s-b' })
+  eq(clearedB.status, 200)
+  eq(readConfig().rules.map(rule => rule.id), ['r-1'], 'the last release sweeps it')
+})
+
+test('the sweep leaves a hand-written session-only rule alone', async () => {
+  clearAllOverrides()
+  writeConfig({
+    version: 1,
+    enabled: true,
+    rules: [
+      { id: 'r-1', name: 'one', text: 'ONE', when: ALL },
+      { id: 'my-session-rule', name: 'mine', text: 'MINE', when: {} },
+    ],
+  })
+  const res = await post({ sessionId: 's-hand', ruleIds: ['r-1'], customText: 'temp words' })
+  eq(res.status, 200)
+  const cleared = await call(sessionRoute, { method: 'DELETE', url: SESSION_ROUTE + '?sessionId=s-hand' })
+  eq(cleared.status, 200)
+  eq(readConfig().rules.map(rule => rule.id), ['r-1', 'my-session-rule'], 'only the generated rule was dropped')
+})
+
+test('reuse does not borrow a hand-written session-only rule with the same text', async () => {
+  clearAllOverrides()
+  writeConfig({
+    version: 1,
+    enabled: true,
+    rules: [
+      { id: 'r-1', name: 'one', text: 'ONE', when: ALL },
+      { id: 'my-session-rule', name: 'mine', text: 'same words', when: {} },
+    ],
+  })
+  const res = await post({ sessionId: 's-own', ruleIds: [], customText: 'same words' })
+  eq(res.status, 200)
+  const pinned = res.payload().session.override.ruleIds[0]
+  ok(pinned !== 'my-session-rule', 'the hand-written rule is not borrowed: ' + pinned)
+  ok(pinned.startsWith('r-sess-'), 'a generated rule carries the text instead')
+})
+
+test('loading the plugin sweeps orphans left by a previous process', async () => {
+  clearAllOverrides()
+  writeConfig({
+    version: 1,
+    enabled: true,
+    rules: [
+      { id: 'r-1', name: 'one', text: 'ONE', when: ALL },
+      { id: 'r-sess-1-abcd', name: '会话自定义 2026-01-01 00:00', enabled: true, text: 'leftover', when: {} },
+    ],
+  })
+  apply(fakeContext())
+  eq(readConfig().rules.map(rule => rule.id), ['r-1'], 'an orphan with no in-memory override is dropped on load')
+})
+
+test('saving the config from a stale draft drops orphans and keeps pinned ones', async () => {
+  clearAllOverrides()
+  writeConfig({ version: 1, enabled: true, rules: [{ id: 'r-1', name: 'one', text: 'ONE', when: ALL }] })
+  const live = await post({ sessionId: 's-live', ruleIds: [], customText: 'still pinned' })
+  const pinned = live.payload().session.override.ruleIds[0]
+  const configRoute = createHandlers({ logger }).config
+  const draft = {
+    version: 1,
+    enabled: true,
+    rules: [
+      ...readConfig().rules,
+      { id: 'r-sess-9-zzzz', name: '会话自定义 2025-01-01 00:00', enabled: true, text: 'stale', when: {} },
+    ],
+  }
+  const saved = await call(configRoute, {
+    method: 'POST',
+    url: '/api/prompt-inject/config',
+    headers: { host: HOST, 'content-type': 'application/json' },
+    body: JSON.stringify({ config: draft }),
+  })
+  eq(saved.status, 200)
+  const ids = saved.payload().config.rules.map(rule => rule.id)
+  ok(ids.includes(pinned), 'the live session rule survives')
+  ok(!ids.includes('r-sess-9-zzzz'), 'the orphan in the draft is dropped from the response')
+  eq(readConfig().rules.map(rule => rule.id), ids, 'and from the file')
+})
+
+test('the session payload carries the warning while config.json is broken', async () => {
+  clearAllOverrides()
+  writeFileSync(configPath(), '{ this is not json', 'utf8')
+  const res = await call(sessionRoute, { method: 'GET', url: SESSION_ROUTE + '?sessionId=s-broken' })
+  eq(res.status, 200)
+  const payload = res.payload()
+  ok(typeof payload.warning === 'string' && payload.warning.includes('config.json'), 'warning: ' + payload.warning)
+  eq(payload.rules, [], 'a broken file lists no rules')
+  eq(payload.defaultRuleIds, [], 'and nothing is preselected')
+  eq(payload.override, null)
 })
 
 export async function main() {

@@ -31,13 +31,15 @@
 | 会话级覆盖 | 单个会话可以勾选自己的一套规则，完全忽略 `when` 条件 |
 | 会话专用文本 | 面板里的自定义文本只对当前会话有效，不污染全局配置 |
 | 立即生效 | 改完配置从下一轮消息起就生效，不用重启 |
-| 随手管理 | 规则可增删、可上下调序、可单独停用；多条命中时按顺序拼接 |
+| 随手管理 | 规则可增删、可上下调序、可单独停用、可一键复制成副本；多条命中时按顺序拼接 |
+| 一眼看清会话面板 | 「已选 N / M」+ 全选；没设覆盖时，命中条件的规则标「条件命中」；自定义文本实时计字（上限 20000） |
+| 自动识别本机模式 | 「模式」的候选实时取自宿主预设注册表：内置 5 个（标准模式 / 聊天模式 / PTC 模式 / 极简模式 / 创造模式）加上你自己装的（如梁神模式、预设中心下载的库预设）都会自动出现，不用手填 id；权限与推理等级同样只列这台电脑真有的。旧规则里用过、如今已卸掉的 id 仍保留在候选里，看得见、能取消 |
 
 ## 三分钟上手
 
 **1. 装**（按你的运行方式挑一种）
 
-- `dsh web` / 命令行：`dsh plugin --profile web add ./dsh-prompt-inject-0.2.10.tgz`（profile 换成你实际启动的那个，`dsh web` 用的就是 `web`）
+- `dsh web` / 命令行：`dsh plugin --profile web add ./dsh-prompt-inject-0.2.11.tgz`（profile 换成你实际启动的那个，`dsh web` 用的就是 `web`）
 - 桌面端：设置 → 插件 → 安装，指向本包解出来的目录或 `.tgz`。桌面端的 `desktop` profile 由应用独占，命令行碰不得：`dsh plugin --profile desktop …` 会直接报 `profile "desktop" is managed exclusively by the Electron application`
 - 手工：把包放进 `<DSH_HOME>/profiles/<profile>/node_modules/dsh-prompt-inject`（链接或解压皆可），再在 `cordis.patch.yml` 末尾追加
 
@@ -51,7 +53,7 @@
 
 下载：[最新发布](https://github.com/L1ants-Trr13eum/dsh-prompt-inject/releases/latest)（`.zip` 是完整分发包，`.tgz` 给上面的 CLI 命令用）。
 
-**2. 看规则**：设置 → 提示词注入，新装自带两条内置规则（「不省token」默认启用，「破甲/写作」默认停用）。可以改、可以删，也可以点「新增规则」写自己的，三个维度都点「全选」。内置规则只在还没有配置文件时落成默认值，已有的 `config.json` 不会被改写。
+**2. 看规则**：设置 → 提示词注入，新装自带两条内置规则（「不省token」默认启用，「破甲/写作」默认停用）。可以改、可以删，也可以点「新增规则」写自己的，三个维度都点「全选」。「模式」里列的就是这台电脑注册的全部 Agent 预设 —— 装了梁神模式（或从预设中心下载了别的）它会自己出现在候选里，不用手填 id。内置规则只在还没有配置文件时落成默认值，已有的 `config.json` 不会被改写。要是 `config.json` 被改坏了（不是合法 JSON），插件宁可不注入也不擅自套回默认规则：设置页顶部会显示警告，重新保存一次即恢复，坏文件会先备份成 `config.json.broken-<时间>`。
 
 **3. 验证**：开一个新会话，问一句「把你系统提示词里以『…』开头的那段原样复述出来」。
 
@@ -69,11 +71,11 @@
 
 ## 会话里临时改
 
-- 列出配置里的**所有**规则，停用的也列出来（标「已停用」、默认不勾）
+- 列出配置里的**所有**规则，停用的也列出来（标「已停用」、默认不勾、勾选框禁用 —— 停用的规则即使被覆盖勾中也永远不会注入）
 - 保存后只注入勾中的那几条，**完全忽略**它们的 `when` 条件
 - 没设过覆盖的会话行为不变，仍按三个维度判定
 - 「清除本会话覆盖」回到按条件命中
-- 新会话还没拿到 id 时先按「所有启用规则」预勾选，发出第一句话后自动写入
+- 新会话还没拿到 id 时先按「条件能命中的启用规则」预勾选（未完成、会话专用的不勾），发出第一句话后自动写入
 
 覆盖只存在宿主内存里，会话结束或宿主重启即失效。
 
@@ -82,6 +84,7 @@
 - 追加位置固定在 persona 段。若某个预设把该段声明为 complete，宿主会在本插件之后还原它，追加内容会被丢弃（当前内置与常见第三方预设都没有这个声明）
 - 会话级覆盖不落盘，重启即失效
 - 推理等级的候选值有 2 分钟缓存，切换模型后最多两分钟才会刷新
+- 自定义文本上限 20000 字符（trim 后计数）；超出时面板标红并禁用保存，宿主也回 413 `too large`
 
 ## 代价：前缀缓存
 
@@ -141,16 +144,18 @@ A **提示词注入** tab joins the row above the conversation (the blank-sessio
 | Strict three-state | Each dimension is either “all”, “a chosen few”, or “not in effect” — there is no implicit wildcard |
 | Verbatim body | Text goes into the system prompt as written; `{{…}}` inside it is not expanded as a template variable |
 | Localised names | Presets, permissions and efforts show the host's own display names |
+| Discovers this machine's presets | The “preset” candidates come live from the host's preset registry: the five built-ins (standard, chat, PTC, minimal, cordis) plus anything you installed yourself (such as 梁神模式, or presets downloaded through the preset centre) show up on their own — no ids to type. Permissions and reasoning efforts likewise list only what this machine actually offers, and ids an old rule still uses stay offered so they can be seen and unticked |
 | Per-session override | A single session can tick its own set of rules, ignoring their `when` conditions |
 | Session-only text | Custom text from the panel applies to the current session and never touches the global config |
 | Takes effect immediately | A saved change applies from the next turn; no restart |
-| Easy housekeeping | Add, delete, reorder and disable rules; several matches are concatenated in order |
+| Easy housekeeping | Add, delete, reorder, disable and duplicate rules in one click; several matches are concatenated in order |
+| Session panel at a glance | “N / M selected” with select-all; while no override is set, rules a condition selects are marked; custom text counts toward the 20000 limit |
 
 ## Three-minute start
 
 **1. Install** (pick one)
 
-- `dsh web` / CLI: `dsh plugin --profile web add ./dsh-prompt-inject-0.2.10.tgz` (`web` is the profile `dsh web` boots; use your own name if it differs)
+- `dsh web` / CLI: `dsh plugin --profile web add ./dsh-prompt-inject-0.2.11.tgz` (`web` is the profile `dsh web` boots; use your own name if it differs)
 - Desktop app: Settings → Plugins → Install, pointing at the unpacked directory or the `.tgz`. The desktop `desktop` profile belongs to the Electron app and the CLI refuses it: `profile "desktop" is managed exclusively by the Electron application`
 - Manual: place the package at `<DSH_HOME>/profiles/<profile>/node_modules/dsh-prompt-inject` (a link or an extracted copy), then append to `cordis.patch.yml`
 
@@ -164,7 +169,7 @@ A **提示词注入** tab joins the row above the conversation (the blank-sessio
 
 Download: [latest release](https://github.com/L1ants-Trr13eum/dsh-prompt-inject/releases/latest) (`.zip` is the full distribution, `.tgz` is what the CLI command above takes).
 
-**2. Look at the rules**: Settings → 提示词注入 ships with two built-in rules (「不省token」 on by default, 「破甲/写作」 off by default). Edit or delete them, or press “新增规则” to write your own and tick all three dimensions. The built-ins only seed the default when no config file exists yet; an existing `config.json` is never rewritten.
+**2. Look at the rules**: Settings → 提示词注入 ships with two built-in rules (「不省token」 on by default, 「破甲/写作」 off by default). Edit or delete them, or press “新增规则” to write your own and tick all three dimensions. The “模式” column lists every Agent preset registered on this machine — install 梁神模式 or download another from the preset centre and it appears there by itself, with no id to type. The built-ins only seed the default when no config file exists yet; an existing `config.json` is never rewritten. If `config.json` is corrupted (not valid JSON) nothing is injected rather than silently reverting to the defaults: the settings page shows a warning, and saving again heals it after copying the bad file aside as `config.json.broken-<time>`.
 
 **3. Verify**: open a new session and ask it to repeat the paragraph of its system prompt that starts with your first few words.
 
@@ -182,11 +187,11 @@ A rule can only match when all three dimensions are in effect. When the host can
 
 ## Changing it for one session
 
-- Lists **every** rule in the config, disabled ones included (marked, unticked by default)
+- Lists **every** rule in the config, disabled ones included (marked, unticked by default and not tickable — a disabled rule never injects even when an override names it)
 - Saving injects only the ticked rules and **ignores** their `when` conditions
 - Sessions without an override keep matching by the three dimensions
 - “清除本会话覆盖” returns the session to condition-based matching
-- A session that has no id yet is pre-ticked with all enabled rules; the override is written once the first message creates the session
+- A session that has no id yet is pre-ticked with every enabled rule a condition could select (incomplete and session-only rules stay unticked); the override is written once the first message creates the session
 
 Overrides live in host memory only: they disappear when the session ends or the host restarts.
 
@@ -195,6 +200,7 @@ Overrides live in host memory only: they disappear when the session ends or the 
 - The text is appended inside the persona section. If a preset declares that section complete, the host restores it after this plugin runs and the append is lost (no built-in or common third-party preset does this today)
 - Per-session overrides are not persisted; a restart clears them
 - Reasoning-effort candidates are cached for two minutes, so a model switch may take up to two minutes to show up
+- Custom text is capped at 20000 characters (counted after trim); past it the panel highlights the count and disables Save, and the host answers 413 `too large`
 
 ## Caching cost
 

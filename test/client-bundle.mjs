@@ -586,12 +586,13 @@ globalThis.document = firstDoc.doc;
 globalThis.fetch = async () => jsonResponse(200, { ok: true });
 module.apply(fakeCtx);
 
-assert.equal(registrations.length, 4, "apply 后应注册四个 slot：设置卡片 + 顶部标签视图 + 开场区按钮 + 覆盖层面板");
+assert.equal(registrations.length, 5, "apply 后应注册五个 slot：设置卡片 + 顶部标签视图 + 开场区按钮 + 覆盖层面板 + 设置导航图标");
 assert.deepEqual(injections, [
   "settings.section",
   "conversation.view",
   "conversation.hero.options",
   "shell.overlay",
+  "settings.section.icon",
 ]);
 const registrationOf = (slotName) => registrations.find((item) => item.options.name === slotName);
 const settingsReg = registrationOf("settings.section");
@@ -604,6 +605,29 @@ ok("slots.register 收到 { name:'settings.section', id:'prompt-inject', order:6
 const viewReg = registrationOf("conversation.view");
 const heroReg = registrationOf("conversation.hero.options");
 const overlayReg = registrationOf("shell.overlay");
+
+const iconReg = registrationOf("settings.section.icon");
+assert.equal(iconReg.options.id, "prompt-inject", "导航图标注册 id 必须等于 settings.section 的 id（宿主按 id 配对）");
+assert.equal(iconReg.options.order, 60);
+assert.equal(iconReg.options.label, undefined, "slot 文档写明 label 不显示，不传");
+assert.equal(typeof iconReg.component, "function");
+const iconOn = iconReg.component({ size: 16, active: true });
+assert.equal(iconOn.type, "svg", "SectionIcon 直接返回内联 svg（不依赖 primitives 的图标表）");
+assert.equal(iconOn.props["data-pin"], "section-icon");
+assert.equal(iconOn.props["data-active"], "1");
+assert.equal(iconOn.props.width, 16);
+assert.equal(iconOn.props.height, 16);
+assert.equal(iconOn.props.viewBox, "0 0 16 16");
+assert.equal(iconOn.props["aria-hidden"], "true");
+assert.equal(iconOn.props.stroke, "currentColor", "用 currentColor 跟随宿主导航的选中态颜色");
+assert.equal(iconOn.children.length, 4, "四条 path：文档框 + 向下箭头 + 底线");
+assert.equal(iconOn.children.every((node) => node.type === "path" && typeof node.props.d === "string"), true);
+const iconIdle = iconReg.component({ size: 16, active: false });
+assert.equal(iconIdle.props["data-active"], "0", "active=false ⇒ data-active=0");
+const iconDefault = iconReg.component();
+assert.equal(iconDefault.props.width, 16, "无参调用也稳（size 缺省 16）");
+assert.equal(iconDefault.props["data-active"], "0");
+ok("settings.section.icon 注册：id 对齐 prompt-inject，SectionIcon 出四条 path 的内联 svg，active/size 随 props 变");
 assert.equal(registrationOf("conversation.composer.dock"), undefined, "输入框上方的 dock 注册必须已经移除");
 assert.equal(viewReg.options.id, "prompt-inject", "标签 id 就是插件 id（标签行靠它区分）");
 assert.equal(viewReg.options.order, 900);
@@ -615,17 +639,17 @@ assert.equal(overlayReg.options.id, "prompt-inject-panel");
 assert.equal(heroReg.options.order, 900);
 assert.equal(overlayReg.options.order, 900);
 // id 只需在同一个 slot 内唯一（标签视图故意沿用插件 id 'prompt-inject'，与设置卡片同名不同 slot）
-for (const slotName of ["settings.section", "conversation.view", "conversation.hero.options", "shell.overlay"]) {
+for (const slotName of ["settings.section", "conversation.view", "conversation.hero.options", "shell.overlay", "settings.section.icon"]) {
   const ids = registrations.filter((item) => item.options.name === slotName).map((item) => item.options.id);
   assert.equal(ids.length, 1, slotName + " 只注册一次");
 }
-assert.equal(new Set(registrations.map((item) => item.options.name)).size, registrations.length, "四个注册落在四个不同 slot 上");
+assert.equal(new Set(registrations.map((item) => item.options.name)).size, registrations.length, "五个注册落在五个不同 slot 上");
 assert.equal(typeof viewReg.options.inject, "function", "conversation.view 必须带 inject 面才能拿到 sessionId");
 assert.equal(typeof heroReg.options.inject, "function", "hero.options 必须带 inject 面才能拿到 sessionId");
 assert.equal(overlayReg.options.inject, undefined, "shell.overlay 是 root scope，不该有 sessionId 注入面");
 assert.notEqual(viewReg.component, heroReg.component, "标签视图与开场区按钮是两个组件");
 assert.equal(typeof overlayReg.component, "function");
-ok("四个 slot 注册且 id 唯一：view / hero.options（都带 inject 面）+ shell.overlay 面板，composer.dock 已移除");
+ok("五个 slot 注册且 id 唯一：view / hero.options（都带 inject 面）+ overlay 面板 + settings.section.icon 导航图标，composer.dock 已移除");
 assert.equal(effects.length, 2, "apply 应挂两个 effect：样式 + 卡片注册");
 assert.equal(firstDoc.styles.length, 1, "样式标签应已注入");
 assert.equal(firstDoc.styles[0].getAttribute("data-plugin-css"), CSS_TAG);
@@ -716,7 +740,7 @@ assert.ok(cardButtons.length > 0, "卡片里应有按钮");
 assert.ok(cardButtons.every((node) => node.props.type === "button"), "所有按钮都要显式 type=button");
 ok("行头 Enter 可收/可展；卡片里 " + cardButtons.length + " 个按钮都带 type=button");
 const openPair = ruleNodes(app.tree);
-assert.deepEqual(checkedChips(dimOf(openPair[0], "efforts")), ["high", "low", "medium"], "efforts:'all' ⇒ 所有候选（含内置保底补进来的 medium）都显示为勾选");
+assert.deepEqual(checkedChips(dimOf(openPair[0], "efforts")), ["high", "low"], "efforts:'all' ⇒ /options 给的那两个候选（high、low）都显示为勾选，不并内置保底");
 assert.equal(textOf(dimAllButton(dimOf(openPair[0], "efforts"))), "全不选", "全选状态下按钮是「全不选」");
 assert.deepEqual(checkedChips(dimOf(openPair[1], "permissions")), [], "缺 permissions ⇒ 一个 chip 都没勾");
 assert.equal(textOf(dimAllButton(dimOf(openPair[1], "permissions"))), "全选", "没勾任何候选时按钮是「全选」");
@@ -841,9 +865,11 @@ for (const key of ["presets", "efforts", "permissions"]) {
 ok("三个维度都是候选 chip 列表 + 一个全选/全不选按钮，三段控件与下拉都没了");
 
 // ⑥ chip 上用 /options 的中文显示名，不是原始 id
-assert.deepEqual(chipLabels(dimOf(rules[1], "presets")), ["梁神模式", "默认模式", "标准模式", "PTC 模式", "极简模式", "创造模式"], "chip 显示 /options 的 label，缺的由内置保底补齐");
+assert.deepEqual(chipLabels(dimOf(rules[1], "presets")), ["梁神模式", "默认模式"], "chip 以 /options 为准：本机注册了哪些预设就显示哪些（自创模式 + 它给的 label），不再并内置保底表");
+assert.deepEqual(chipLabels(dimOf(rules[1], "permissions")), ["仅可查看", "完全权限"], "permissions chip 只列 /options 给的两项，不含本机没配的「自动审查」");
+assert.deepEqual(chipLabels(dimOf(rules[1], "efforts")), ["高", "低"], "efforts chip 只列 /options 给的两项，不含本机不提供的「中」");
 assert.equal(textOf(dimOf(rules[1], "presets")).includes("liangshen"), false, "chip 上不得出现原始 id");
-ok("chip 文案 = /options 的中文 label（梁神模式 / 默认模式）");
+ok("chip 文案与候选 = 本机 /options（梁神模式 / 默认模式；无幻影权限、无幻影推理等级）");
 
 // ④ 「全不选」⇒ 存空数组（不删键）+ warn 点回来 + 摘要转「当前不会注入」
 fire(dimAllButton(dimOf(rules[1], "efforts")), "onClick");
@@ -867,7 +893,7 @@ ok("全不选 ⇒ when.efforts = []（键保留）+ warn 点 + 摘要「当前�
 fire(dimAllButton(dimOf(ruleNodes(app.tree)[1], "efforts")), "onClick");
 await flush();
 rules = ruleNodes(app.tree);
-assert.deepEqual(checkedChips(dimOf(rules[1], "efforts")), ["high", "low", "medium"], "全选后所有 chip 都勾上");
+assert.deepEqual(checkedChips(dimOf(rules[1], "efforts")), ["high", "low"], "全选后所有 chip 都勾上");
 assert.equal(textOf(dimAllButton(dimOf(rules[1], "efforts"))), "全不选", "全选状态下按钮显示「全不选」");
 assert.equal(byPin(rules[1], "dim-inactive").length, 1, "efforts 恢复后只剩 permissions 的 warn 点");
 ok("点「全选」⇒ chip 全亮、按钮翻成「全不选」、warn 点消失");
@@ -876,27 +902,27 @@ ok("点「全选」⇒ chip 全亮、按钮翻成「全不选」、warn 点消�
 fire(chipBox(dimOf(rules[1], "efforts"), "high"), "onChange", toggleEvent(false));
 await flush();
 rules = ruleNodes(app.tree);
-assert.deepEqual(checkedChips(dimOf(rules[1], "efforts")), ["low", "medium"], "取消 high 后剩 low 与内置保底的 medium");
+assert.deepEqual(checkedChips(dimOf(rules[1], "efforts")), ["low"], "取消 high 后只剩 low");
 assert.equal(textOf(dimAllButton(dimOf(rules[1], "efforts"))), "全选", "不是全勾了，按钮回到「全选」");
 fire(byPin(app.tree, "save")[0], "onClick");
 await flush();
 const postPart = fetchStub.posts();
 const bodyPart = JSON.parse(postPart[postPart.length - 1].init.body);
-assert.deepEqual(bodyPart.config.rules[1].when.efforts, ["low", "medium"], "勾一部分存成数组");
-ok("勾一部分 ⇒ when.efforts = [\"low\",\"medium\"]（数组，不用 \"all\"）");
+assert.deepEqual(bodyPart.config.rules[1].when.efforts, ["low"], "勾一部分存成数组");
+ok("勾一部分 ⇒ when.efforts = [\"low\"]（数组，不用 \"all\"）");
 
 // ② 把最后一个候选也勾上 ⇒ 全员勾选折回 "all"（不是数组）
 fire(chipBox(dimOf(ruleNodes(app.tree)[1], "efforts"), "high"), "onChange", toggleEvent(true));
 await flush();
 rules = ruleNodes(app.tree);
-assert.deepEqual(checkedChips(dimOf(rules[1], "efforts")), ["high", "low", "medium"], "补上 high 后三个候选都勾上");
+assert.deepEqual(checkedChips(dimOf(rules[1], "efforts")), ["high", "low"], "补上 high 后两个候选都勾上");
 assert.equal(textOf(dimAllButton(dimOf(rules[1], "efforts"))), "全不选", "勾满后按钮变「全不选」");
 fire(byPin(app.tree, "save")[0], "onClick");
 await flush();
 const postFull = fetchStub.posts();
 const bodyFull = JSON.parse(postFull[postFull.length - 1].init.body);
 assert.equal(bodyFull.config.rules[1].when.efforts, "all", "勾满所有候选要存字符串 all，而不是数组");
-ok("勾满所有候选 ⇒ when.efforts = \"all\"（不是 [\"high\",\"low\"]）");
+ok("勾满所有候选 ⇒ when.efforts = \"all\"（不是 [\"low\"]）");
 
 // 一键按钮：三个维度全部置成 "all"
 fire(byPin(ruleNodes(app.tree)[1], "all-dims")[0], "onClick");
@@ -1293,6 +1319,8 @@ const checked14 = () => findAll(panelApp14.tree, (node) => node.props["data-pin"
 const box14 = (id) => findAll(panelApp14.tree, (node) => node.props["data-pin"] === "inject-rule" && node.props["data-rule-id"] === id)[0];
 assert.deepEqual(checked14(), ["r-a", "r-b"], "无 sessionId 时按所有 enabled 规则预勾选");
 assert.equal(box14("r-off").props.checked, false, "停用规则仍不预勾");
+assert.equal(box14("r-off").props.disabled, true, "停用规则的勾选框禁用（宿主 matches 先看 enabled，勾了也不会注入）");
+assert.ok(classOf(findAll(panelApp14.tree, (node) => node.props["data-pin"] === "inject-row" && node.props["data-rule-id"] === "r-off")[0]).includes("pinin-row-off"), "停用行带弱化类");
 assert.equal(byPin(panelApp14.tree, "inject-hint").length, 0, "会话创建前也不再挂那行说明小字");
 assert.ok(textOf(byPin(panelApp14.tree.props.footer, "inject-foot")[0]).includes("会话未创建：保存会先暂存"), "近似口径只剩页脚那一句状态话");
 ok("hero 态打开面板：GET 不带 query、按 enabled 规则预勾选、近似口径只在页脚「暂存」那一句里");
@@ -1308,6 +1336,7 @@ ok("defaultRuleIds 为空时本地兜底：所有 enabled 规则预勾选，停�
 
 fire(box14("r-off"), "onChange", toggleEvent(true));
 await flush(4);
+assert.deepEqual(checked14(), ["r-a", "r-b"], "强行触发停用规则的 onChange 也勾不上（toggleRule 直接 return）");
 fire(byPin(panelApp14.tree.props.footer, "inject-save")[0], "onClick");
 await flush(12);
 assert.equal(fetchStub14.posts().length, 0, "没有 sessionId 时不得 POST");
@@ -1320,9 +1349,9 @@ await flush(60);
 assert.equal(fetchStub14.posts().length, 1, "sessionId 出现后把暂存的选择补发一次");
 assert.deepEqual(JSON.parse(fetchStub14.posts()[0].init.body), {
   sessionId: SESSION_ID,
-  ruleIds: ["r-a", "r-b", "r-off"],
-}, "补发的 body 用新 sessionId + 暂存的选择");
-assert.deepEqual(checked14(), ["r-a", "r-b", "r-off"], "补发后勾选落到宿主返回的 override");
+  ruleIds: ["r-a", "r-b"],
+}, "补发的 body 用新 sessionId + 暂存的选择（停用规则不进 ruleIds）");
+assert.deepEqual(checked14(), ["r-a", "r-b"], "补发后勾选落到宿主返回的 override");
 ok("首句发送后 sessionId 出现 → 暂存的选择自动 POST 一次给宿主");
 
 // ══ 15. 渲染期异常兜底与卸载安全 ══════════════════════════════════════
@@ -1403,6 +1432,7 @@ globalThis.fetch = createFetch({
 emptyApp.mount(Card, { close() {} });
 await flush(2);
 const orphan = await openFirstRule(emptyApp);
+assert.deepEqual(chipLabels(dimOf(orphan, "presets")), ["梁神模式", "默认模式"], "presets 非空 ⇒ 以 /options 为准，不并内置保底表");
 
 const emptyDim = dimOf(orphan, "efforts");
 assert.deepEqual(chipLabels(emptyDim), ["低", "中", "高"], "efforts 返回空数组 ⇒ 内置三档补满，显示中文");
@@ -1436,7 +1466,7 @@ for (const key of ["presets", "efforts", "permissions"]) {
   assert.equal(byPin(dimNode, "opts-empty").length, 0, key + " 不该再有空态节点");
   assert.equal(textOf(dimAllButton(dimNode)).length > 0, true, key + " 的全选按钮正常渲染");
 }
-assert.deepEqual(chipLabels(dimOf(noOptRule, "presets")), ["标准模式", "PTC 模式", "极简模式", "创造模式", "liangshen"], "全部保底 + 草稿里的老 id，老 id 的 label 回落 id");
+assert.deepEqual(chipLabels(dimOf(noOptRule, "presets")), ["标准模式", "聊天模式", "PTC 模式", "极简模式", "创造模式", "liangshen"], "全部保底（含聊天模式）+ 草稿里的老 id，老 id 的 label 回落 id");
 assert.ok(textOf(byPin(noOptApp.tree, "load-error")[0]).includes("候选值读取失败"), "/options 失败仍要有错误条（不静默）");
 assert.deepEqual(noOptApp.errors, [], "options 失败下渲染不得抛错");
 ok("/options 500 ⇒ 三个维度各有 ≥3 个 chip，配置照常可编辑，错误条说明候选值读取失败");
@@ -1526,6 +1556,190 @@ assert.ok(textOf(byPin(bareApp.tree, "inject-foot")[0]).includes("会话未创�
 ok("无 sessionId：标签视图渲染出候选（3 行、2 行预勾）且不抛错");
 bareApp.unmount();
 
+// ══ 15.9 坏配置警告 ═══════════════════════════════════════════════════
+section("15.9 坏配置警告：GET 带 warning 时显示，重读无 warning 即消失");
+const WARNING = "配置文件 config.json 读不出来，当前不会注入任何规则；修好它或重新保存即可恢复（覆盖前会先把坏文件备份到旁边）。";
+let brokenNow = true;
+const warnFetch = createFetch({
+  ["GET " + CONFIG_URL]: () =>
+    jsonResponse(
+      200,
+      brokenNow
+        ? { ok: true, config: { version: 1, enabled: true, rules: [] }, warning: WARNING }
+        : { ok: true, config: CONFIG_FIXTURE },
+    ),
+  ["GET " + OPTIONS_URL]: () => jsonResponse(200, OPTIONS_FIXTURE),
+});
+globalThis.fetch = warnFetch;
+const mWarn = freshModule();
+const warnApp = createHarness();
+globalThis.document = warnApp.doc;
+warnApp.mount(mWarn.slot("settings.section").component, { close() {} });
+await flush(30);
+assert.equal(warnApp.errors.length, 0, "坏配置渲染不得抛错：" + warnApp.errors.map(String).join("; "));
+assert.equal(byPin(warnApp.tree, "config-warning").length, 1, "坏配置时卡片要显示警告行");
+assert.ok(textOf(byPin(warnApp.tree, "config-warning")[0]).includes("config.json"), "警告要说明是哪份文件");
+assert.equal(byPin(warnApp.tree, "load-warning").length, 0, "读到了响应只是规则为空，不该走「读取失败」那条提示");
+assert.equal(ruleNodes(warnApp.tree).length, 0, "空规则集 ⇒ 一条规则也不显示");
+assert.equal(byPin(warnApp.tree, "no-rules").length, 1, "空态文案走「还没有规则」");
+brokenNow = false;
+fire(byPin(warnApp.tree, "reload")[0], "onClick");
+await flush(30);
+assert.equal(byPin(warnApp.tree, "config-warning").length, 0, "重新读取成功后警告行撤掉");
+assert.equal(ruleNodes(warnApp.tree).length, 2, "读回正常配置后规则出现");
+ok("设置卡片：GET 带 warning → 一行警告 + 空规则集；重新读取无 warning → 警告消失");
+warnApp.unmount();
+
+const warnViewFetch = createFetch({
+  ["GET " + SESSION_URL]: () =>
+    jsonResponse(200, {
+      ok: true,
+      sessionId: SESSION_ID,
+      override: null,
+      defaultRuleIds: [],
+      rules: [],
+      warning: WARNING,
+    }),
+});
+globalThis.fetch = warnViewFetch;
+const mWarnView = freshModule();
+const warnViewReg = mWarnView.slot("conversation.view");
+const warnViewApp = createHarness();
+globalThis.document = warnViewApp.doc;
+warnViewApp.mount(warnViewReg.component, warnViewReg.options.inject(SESSION_ID));
+await flush(30);
+assert.equal(warnViewApp.errors.length, 0, "坏配置会话面板不得抛错：" + warnViewApp.errors.map(String).join("; "));
+assert.equal(byPin(warnViewApp.tree, "inject-warning").length, 1, "会话面板要显示同一句警告");
+assert.ok(textOf(byPin(warnViewApp.tree, "inject-warning")[0]).includes("config.json"), "警告要说明是哪份文件");
+assert.equal(byPin(warnViewApp.tree, "inject-row").length, 0, "坏配置时规则列表为空");
+assert.equal(byPin(warnViewApp.tree, "inject-error").length, 0, "警告是 pin-warn，不挤进 inject-error");
+ok("会话面板：GET /session 带 warning → 显示一行警告，规则列表为空");
+warnViewApp.unmount();
+
+// ══ 15.10 设置卡片：字数 / 复制规则 / 停用弱化 ═══════════════════════════
+section("15.10 设置卡片：正文计字、复制规则、停用行弱化");
+const artApp = createHarness();
+globalThis.document = artApp.doc;
+globalThis.fetch = createFetch({
+  ["GET " + CONFIG_URL]: () => jsonResponse(200, { ok: true, config: CONFIG_FIXTURE }),
+  ["GET " + OPTIONS_URL]: () => jsonResponse(200, OPTIONS_FIXTURE),
+});
+const mArt = freshModule();
+artApp.mount(mArt.slot("settings.section").component, { close() {} });
+await flush(10);
+assert.equal(artApp.errors.length, 0, "新 UI 渲染不得抛错：" + artApp.errors.map(String).join("; "));
+assert.equal(findAll(artApp.tree, (node) => classOf(node) === "pin-title-row").length, 1, "卡片标题套在 .pin-title-row 里");
+const artMark = findAll(artApp.tree, (node) => classOf(node) === "pin-mark")[0];
+assert.ok(artMark, "标题左侧有 .pin-mark 品牌图块");
+assert.equal(artMark.children[0].props.size, 18, "图块里的 Glyph 18px");
+const draftRule = ruleNodes(artApp.tree)[1];
+assert.equal(byPin(draftRule, "editor").length, 1, "缺 permissions 的第二条默认展开");
+assert.equal(textOf(byPin(draftRule, "rule-length")[0]), CONFIG_FIXTURE.rules[1].text.length + " 字", "正文标签右侧显示字数");
+fire(byPin(ruleNodes(artApp.tree)[0], "rule-toggle")[0], "onClick");
+await flush(4);
+const firstRule = ruleNodes(artApp.tree)[0];
+assert.equal(textOf(byPin(firstRule, "rule-length")[0]), CONFIG_FIXTURE.rules[0].text.length + " 字", "展开后也有计字");
+fire(byPin(ruleNodes(artApp.tree)[0], "rule-copy")[0], "onClick");
+await flush(4);
+let artRules = ruleNodes(artApp.tree);
+assert.equal(artRules.length, 3, "复制后多一条规则");
+const copied = artRules[1];
+assert.notEqual(copied.props["data-rule-id"], "r-ls-abundance", "副本用新 id");
+assert.equal(byPin(copied, "rule-name")[0].props.value, "梁神模式暴富提醒 副本", "副本名字带「副本」");
+assert.equal(byPin(copied, "rule-text")[0].props.value, CONFIG_FIXTURE.rules[0].text, "正文逐字复制");
+assert.deepEqual(checkedChips(dimOf(copied, "presets")), ["liangshen"], "when 数组也复制过来");
+assert.equal(byPin(copied, "editor").length, 1, "副本自动展开");
+fire(chipBox(dimOf(copied, "presets"), "liangshen"), "onChange", toggleEvent(false));
+await flush(4);
+assert.deepEqual(checkedChips(dimOf(ruleNodes(artApp.tree)[0], "presets")), ["liangshen"], "改副本的 when 不影响原规则（数组是深拷贝）");
+assert.deepEqual(checkedChips(dimOf(ruleNodes(artApp.tree)[1], "presets")), [], "副本自己的 chip 已取消");
+fire(byPin(ruleNodes(artApp.tree)[1], "rule-copy")[0], "onClick");
+await flush(4);
+artRules = ruleNodes(artApp.tree);
+assert.equal(artRules.length, 4, "再复制副本多一条");
+assert.equal(byPin(artRules[2], "rule-name")[0].props.value, "梁神模式暴富提醒 副本 2", "副本的副本序号递增");
+fire(byPin(artRules[0], "rule-enabled")[0], "onChange", toggleEvent(false));
+await flush(4);
+const mutedHead = findAll(ruleNodes(artApp.tree)[0], (node) => classOf(node).includes("pin-rule-row"))[0];
+assert.ok(classOf(mutedHead).includes("pin-rule-row-muted"), "停用规则的折叠行加弱化类");
+ok("设置卡片：标题 mark、正文计字、复制规则（新 id / 副本命名 / when 深拷贝 / 自动展开）、停用行弱化");
+artApp.unmount();
+
+// ══ 15.11 会话面板：条件命中 / 计数条 / 全选 / 字数上限 ═══════════════════
+section("15.11 会话面板：条件命中标注、已选计数、全选、自定义字数上限");
+const storeNew = { override: null, rules: SESSION_RULES, defaultRuleIds: ["r-a"] };
+const fetchNew = createFetch({
+  ["GET " + SESSION_URL]: () => jsonResponse(200, sessionFixture(storeNew, SESSION_ID)),
+  ["POST " + SESSION_POST]: (init) => {
+    const body = JSON.parse(init.body);
+    storeNew.override = { ruleIds: body.ruleIds.slice() };
+    return jsonResponse(200, { ok: true, session: sessionFixture(storeNew, SESSION_ID) });
+  },
+  ["DELETE " + SESSION_URL]: () => {
+    storeNew.override = null;
+    return jsonResponse(200, { ok: true, sessionId: SESSION_ID });
+  },
+});
+globalThis.fetch = fetchNew;
+const mNew = freshModule();
+const newViewReg = mNew.slot("conversation.view");
+const newApp = createHarness();
+globalThis.document = newApp.doc;
+newApp.mount(newViewReg.component, newViewReg.options.inject(SESSION_ID));
+await flush(30);
+assert.equal(newApp.errors.length, 0, "新会话面板渲染不得抛错：" + newApp.errors.map(String).join("; "));
+const newChecked = () => findAll(newApp.tree, (node) => node.props["data-pin"] === "inject-rule" && node.props.checked === true).map((node) => node.props["data-rule-id"]);
+const newRows = () => findAll(newApp.tree, (node) => node.props["data-pin"] === "inject-row");
+const rowOfNew = (id) => newRows().filter((node) => node.props["data-rule-id"] === id)[0];
+assert.equal(byPin(newApp.tree, "inject-bar").length, 1, "列表上方有一行计数条");
+assert.equal(textOf(byPin(newApp.tree, "inject-count")[0]), "已选 1 / 2", "已选只数可选规则（停用的 r-off 不算分母）");
+assert.equal(textOf(byPin(newApp.tree, "inject-toggle-all")[0]), "全选", "未全选时按钮叫「全选」");
+assert.equal(byPin(rowOfNew("r-a"), "inject-hit").length, 1, "无覆盖时命中 defaultRuleIds 的规则标「条件命中」");
+assert.equal(textOf(byPin(rowOfNew("r-a"), "inject-hit")[0]), "条件命中");
+assert.equal(byPin(rowOfNew("r-b"), "inject-hit").length, 0, "没命中条件的不标");
+assert.equal(byPin(rowOfNew("r-off"), "inject-hit").length, 0, "停用规则不标条件命中");
+assert.ok(classOf(rowOfNew("r-off")).includes("pinin-row-off"), "停用行用弱化类");
+assert.equal(byPin(rowOfNew("r-off"), "inject-rule")[0].props.disabled, true, "停用行勾选框禁用");
+assert.equal(byPin(rowOfNew("r-b"), "inject-rule")[0].props.disabled, false, "可用规则可勾");
+assert.equal(textOf(byPin(newApp.tree, "inject-custom-count")[0]), "0 / 20000", "自定义文本计字 0 / 20000");
+fire(byPin(newApp.tree, "inject-toggle-all")[0], "onClick");
+await flush(4);
+assert.deepEqual(newChecked(), ["r-a", "r-b"], "全选只选可选规则（r-off 不动）");
+assert.equal(textOf(byPin(newApp.tree, "inject-count")[0]), "已选 2 / 2");
+assert.equal(textOf(byPin(newApp.tree, "inject-toggle-all")[0]), "全不选", "全选后按钮翻成「全不选」");
+fire(byPin(newApp.tree, "inject-rule")[2], "onChange", toggleEvent(true));
+await flush(4);
+assert.deepEqual(newChecked(), ["r-a", "r-b"], "停用规则强行 fire onChange 也勾不上");
+fire(byPin(newApp.tree, "inject-toggle-all")[0], "onClick");
+await flush(4);
+assert.deepEqual(newChecked(), [], "全不选清空勾选");
+assert.equal(textOf(byPin(newApp.tree, "inject-count")[0]), "已选 0 / 2");
+fire(byPin(newApp.tree, "inject-custom")[0], "onChange", inputEvent("  abc  "));
+await flush(4);
+assert.equal(textOf(byPin(newApp.tree, "inject-custom-count")[0]), "3 / 20000", "计字按 trim 后的长度");
+fire(byPin(newApp.tree, "inject-custom")[0], "onChange", inputEvent("x".repeat(20001)));
+await flush(4);
+const overCount = byPin(newApp.tree, "inject-custom-count")[0];
+assert.equal(textOf(overCount), "20001 / 20000");
+assert.ok(classOf(overCount).includes("pin-count-over"), "超限时计数变 warn 色");
+assert.equal(byPin(newApp.tree, "inject-custom-over").length, 1, "超限时出现警告行");
+assert.equal(byPin(newApp.tree, "inject-save")[0].props.disabled, true, "超限时禁用保存");
+fire(byPin(newApp.tree, "inject-custom")[0], "onChange", inputEvent("短文本"));
+await flush(4);
+assert.equal(byPin(newApp.tree, "inject-custom-over").length, 0, "缩回上限内警告消失");
+assert.equal(byPin(newApp.tree, "inject-save")[0].props.disabled, false, "恢复可保存");
+fire(byPin(newApp.tree, "inject-toggle-all")[0], "onClick");
+await flush(4);
+fire(byPin(newApp.tree, "inject-custom")[0], "onChange", inputEvent(""));
+await flush(4);
+fire(byPin(newApp.tree, "inject-save")[0], "onClick");
+await flush(40);
+assert.deepEqual(storeNew.override, { ruleIds: ["r-a", "r-b"] }, "保存后落成 override");
+assert.equal(byPin(newApp.tree, "inject-hit").length, 0, "有覆盖后不再标条件命中");
+assert.equal(byPin(newApp.tree, "inject-override-note").length, 1, "改成显示覆盖说明");
+assert.equal(textOf(byPin(newApp.tree, "inject-count")[0]), "已选 2 / 2", "覆盖后计数仍对");
+ok("会话面板：条件命中 chip 只在无覆盖时标、计数条 已选 N / M、全选/全不选跳过停用规则、自定义计字 20000 上限超限禁用保存");
+newApp.unmount();
 // ══ 16. 全局清洁 ══════════════════════════════════════════════════════
 section("16. 全局清洁");
 assert.deepEqual(consoleErrors, [], "整个过程不得 console.error：" + consoleErrors.join(" | "));

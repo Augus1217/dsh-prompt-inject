@@ -7,7 +7,7 @@ const { test, run } = suite('config-store')
 
 const home = mkdtempSync(join(tmpdir(), 'prompt-inject-store-'))
 
-const { CONFIG_DIR, configPath, defaultConfig, dshHome, normalizeConfig, readConfig, writeConfig } = await import('../lib/host/config-store.js')
+const { CONFIG_DIR, configPath, defaultConfig, dshHome, emptyConfig, normalizeConfig, readConfig, readConfigReport, writeConfig } = await import('../lib/host/config-store.js')
 
 let directory = ''
 let file = ''
@@ -26,6 +26,8 @@ const ALL = '"presets":"all","efforts":"all","permissions":"all"'
 test('a missing file reads as the default config and is not created', () => {
   ok(!existsSync(file), 'the file must not exist yet')
   eq(readConfig(), defaultConfig())
+  eq(readConfigReport().state, 'missing', 'a missing file is not a broken one')
+  eq(readConfigReport().error, undefined)
   ok(!existsSync(file), 'a read must not create the file')
 })
 
@@ -49,6 +51,8 @@ test('a written config reads back and leaves no temp file behind', () => {
   eq(written.rules[0].when.permissions, undefined)
   ok(readFileSync(file, 'utf8').endsWith('\n'), 'the file ends with a newline')
   eq(readConfig(), written)
+  eq(readConfigReport().state, 'ok')
+  eq(readConfigReport().error, undefined)
   eq(readdirSync(directory), ['config.json'], 'no temp file survives the rename')
 })
 
@@ -76,16 +80,48 @@ test('a rewrite that keeps both mtime and size is served from the cache', () => 
   eq(readConfig().rules[0].text, 'BBBB', 'a new mtime re-reads the file')
 })
 
-test('corrupt JSON reads as the default config without throwing', () => {
+test('corrupt JSON reads as an empty rule set and says why', () => {
   writeRaw('{ this is not json')
-  eq(readConfig(), defaultConfig())
+  const report = readConfigReport()
+  eq(report.state, 'broken')
+  ok(typeof report.error === 'string' && report.error !== '', 'the reason is reported: ' + report.error)
+  eq(report.config, emptyConfig())
+  eq(readConfig(), emptyConfig())
+  ok(readConfig().rules.every(rule => rule.id !== 'r-ls-abundance'), 'a broken file never turns the built-in rules back on')
 })
 
-test('a structurally invalid file reads as the default config', () => {
+test('a structurally invalid file reads as an empty rule set too', () => {
   writeRaw('{"enabled":true,"rules":[{"name":"no text"}]}')
-  eq(readConfig(), defaultConfig())
+  eq(readConfigReport().state, 'broken')
+  eq(readConfig(), emptyConfig())
   writeRaw('{"enabled":true,"rules":[{"text":"x","when":{"presets":"liangshen"}}]}')
-  eq(readConfig(), defaultConfig())
+  eq(readConfigReport().state, 'broken')
+  eq(readConfig(), emptyConfig())
+})
+
+test('saving over a broken file copies it aside first', () => {
+  writeRaw('{ this is not json')
+  const saved = writeConfig({ rules: [{ id: 'r-1', text: 'fresh', when: { presets: 'all', efforts: 'all', permissions: 'all' } }] })
+  eq(saved.rules[0].text, 'fresh')
+  eq(readConfigReport().state, 'ok', 'the save replaced the broken file')
+  const backups = readdirSync(directory).filter(name => name.startsWith('config.json.broken-'))
+  eq(backups.length, 1, 'exactly one backup: ' + backups.join(','))
+  eq(readFileSync(join(directory, backups[0]), 'utf8'), '{ this is not json', 'the backup keeps the broken bytes verbatim')
+  writeConfig({ rules: [{ id: 'r-2', text: 'next', when: {} }] })
+  eq(readdirSync(directory).filter(name => name.startsWith('config.json.broken-')).length, 1, 'a readable file needs no backup')
+})
+
+test('duplicate rule ids are refused and generated ids step around claimed ones', () => {
+  const dup = normalizeConfig({ rules: [{ id: 'same', text: 'a' }, { id: 'same', text: 'b' }] })
+  ok(!dup.ok, 'two rules claiming one id must be refused')
+  ok(dup.error.includes('same'), 'the message names the id: ' + dup.error)
+  const padded = normalizeConfig({ rules: [{ id: ' r-1 ', text: 'a' }, { id: 'r-1', text: 'b' }] })
+  ok(!padded.ok, 'ids are compared after trimming')
+  const mixed = normalizeConfig({ rules: [{ text: 'first' }, { id: 'r-1', text: 'second' }] })
+  ok(mixed.ok, 'a generated id never collides with an explicit one')
+  eq(mixed.config.rules.map(rule => rule.id), ['r-2', 'r-1'])
+  const all = normalizeConfig({ rules: [{ text: 'a' }, { text: 'b' }, { text: 'c' }] })
+  eq(all.config.rules.map(rule => rule.id), ['r-1', 'r-2', 'r-3'])
 })
 
 test('validation rejects structural problems', () => {

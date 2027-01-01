@@ -11,7 +11,7 @@
  * system `zip` (POSIX) or `tar` (Windows 10+); without one the zip step is skipped.
  */
 import { execSync } from 'node:child_process'
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
@@ -104,6 +104,37 @@ function zip() {
   return run('zip -qr "' + zipPath + '" "' + base + '"', { cwd: distDir })
 }
 
+/**
+ * Refuse to call a build finished when the version on disk disagrees with itself:
+ * the packed package.json, the archive names and the tgz names the READMEs quote
+ * must all be this build's `name-version`. A stale README once shipped pointing at
+ * the previous release's tgz, so this is checked on every build.
+ */
+function verifyVersion(zipped) {
+  const problems = []
+  try {
+    const shipped = JSON.parse(readFileSync(join(stage, 'package', 'package.json'), 'utf8'))
+    if (shipped.name !== pkg.name) problems.push('packed name is ' + shipped.name + ', expected ' + pkg.name)
+    if (shipped.version !== pkg.version) problems.push('packed version is ' + shipped.version + ', expected ' + pkg.version)
+  } catch (error) {
+    problems.push('packed package.json is unreadable: ' + error.message)
+  }
+  const quoted = new RegExp(pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.]+)?\\.tgz', 'g')
+  for (const name of ['README.md', 'DIST-README.md']) {
+    const text = readFileSync(join(root, name), 'utf8')
+    for (const found of new Set(text.match(quoted) ?? [])) {
+      if (found !== base + '.tgz') problems.push(name + ' quotes ' + found + ', this build is ' + base + '.tgz')
+    }
+  }
+  if (!readFileSync(join(root, 'DIST-README.md'), 'utf8').includes(pkg.name + ' ' + pkg.version)) {
+    problems.push('DIST-README.md does not name version ' + pkg.version)
+  }
+  if (!existsSync(tgzPath)) problems.push('missing ' + relative(root, tgzPath))
+  if (zipped && !existsSync(zipPath)) problems.push('missing ' + relative(root, zipPath))
+  if (!existsSync(join(stage, 'README.md'))) problems.push('missing dist README.md')
+  if (problems.length > 0) throw new Error('dist version check failed:\n  - ' + problems.join('\n  - '))
+}
+
 rmSync(stage, { recursive: true, force: true })
 mkdirSync(stage, { recursive: true })
 const packer = pack()
@@ -112,8 +143,10 @@ cpSync(join(root, 'DIST-README.md'), join(stage, 'README.md'))
 for (const file of INSTALLERS) cpSync(join(root, file), join(stage, file))
 cpSync(tgzPath, join(stage, base + '.tgz'))
 const zipped = zip()
+verifyVersion(zipped)
 
 console.log('packed with ' + packer)
+console.log('  version check passed: ' + base)
 console.log('  ' + relative(root, tgzPath))
 console.log('  ' + relative(root, stage) + '/')
 console.log('  ' + (zipped ? relative(root, zipPath) : 'zip skipped (no system zip/tar)'))
